@@ -118,7 +118,7 @@
 </div>
 {% else %}
 <div class="card empty-state" style="max-width:760px;margin:0 auto;text-align:center;padding:2rem;">
-  No active locum physicians. <a href="/physicians/add/" style="color:var(--teal);">Add one</a> to generate reports.
+  No active locum physicians.{% if request.user.profile.is_admin %} <a href="/physicians/add/" style="color:var(--teal);">Add one</a> to generate reports.{% endif %}
 </div>
 {% endif %}
 {% endblock %}

@@ -65,7 +65,7 @@
             {% endif %}
             {% else %}
             <span style="font-weight:500;">{{ req.physician }}</span>
-            {% if is_nursing %}
+            {% if show_group_badge %}
               {% if req.physician.is_regular %}
                 <span class="badge badge-regular" style="margin-left:6px;">NROC</span>
               {% elif req.physician.is_psa %}
@@ -81,7 +81,7 @@
             {% if item.day_details and not is_nursing %}
               <button type="button" class="btn btn-ghost btn-sm day-toggle" data-target="days-{{ req.pk }}"
                       style="padding:1px 7px; font-size:11px; margin-left:4px;"
-                      title="Approve or deny individual days">
+                      title="{% if item.can_act %}Approve or deny individual days{% else %}Show individual days{% endif %}">
                 {% if item.has_pending_days %}<span style="color:var(--amber);">●</span>{% endif %}
                 days ▾
               </button>
@@ -132,7 +132,7 @@
          
           <td>
             <div class="flex gap-2">
-              {% if can_approve %}
+              {% if item.can_act %}
                 {%if is_admin%}
                 <a href="/time-off/{{ req.pk }}/edit/" class="btn btn-ghost btn-sm">Edit</a>
                 {% endif %}
@@ -157,6 +157,9 @@
                     <button type="submit" class="btn btn-danger btn-sm">Cancel</button>
                   </form>
                 {% endif %}
+              {% elif can_approve %}
+                {# Approver looking at another group's request (PSA physician admin viewing NROC): read-only #}
+                <span class="text-muted text-sm" title="You can view this group's requests but not approve or deny them">View only</span>
               {% else %}
                 {# Physician: can only cancel their own pending requests #}
                 {% if req.status == 'pending' %}
@@ -193,7 +196,7 @@
                     <span style="font-size:10.5px; color:var(--text-3); margin-left:3px;">no coverage needed</span>
                   {% endif %}
                 </div>
-                {% if can_approve %}
+                {% if item.can_act %}
                 <div style="display:flex; gap:4px;">
                   {% if d.day.status == 'pending' %}
                     <form method="post" action="/time-off/day/{{ d.day.pk }}/approve/" style="display:inline;">{% csrf_token %}

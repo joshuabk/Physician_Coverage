@@ -82,6 +82,20 @@ def _scope_types(profile):
     return SCOPE_TO_TYPE.get(profile.scope, [])
 
 
+def _view_types(profile):
+    """Physician types whose time-off requests this login may SEE on the
+    Time Off page. Normally the same as what it may act on, with one
+    extension: PSA physician administrators also get a read-only view of
+    NROC requests (they still can't approve, deny, edit, cancel, or assign
+    coverage for them — every one of those checks uses _scope_types).
+    """
+    types = list(_scope_types(profile))
+    if (profile is not None and profile.is_physician_admin
+            and profile.scope == 'psa' and 'regular' not in types):
+        types.append('regular')
+    return types
+
+
 def _can_modify_time_off(profile, req):
     """Who may edit/cancel a time-off request.
 
@@ -466,7 +480,8 @@ def time_off_list(request):
             qs = qs.filter(physician_id=physician_id)
     else:
         qs = qs.filter(status__in=['pending', 'approved'])
-        allowed_types = SCOPE_TO_TYPE.get(viewer_scope, [])
+        # Includes NROC (view-only) for PSA physician administrators
+        allowed_types = _view_types(profile)
         if allowed_types:
             qs = qs.filter(physician__physician_type__in=allowed_types)
         else:
@@ -476,11 +491,15 @@ def time_off_list(request):
 
     # Physician-filter dropdown, scoped to what this login is allowed to see:
     # admins and nursing span both groups; NROC-scoped logins get NROC
-    # physicians only, PSA-scoped logins get PSA only.
+    # physicians only, PSA-scoped logins get PSA only — except PSA physician
+    # administrators, who also see NROC (view-only).
     if is_admin or is_nursing:
         filter_types = ['regular', 'psa']
     else:
-        filter_types = SCOPE_TO_TYPE.get(viewer_scope, [])
+        filter_types = _view_types(profile)
+    # Types this login may approve/deny/assign coverage for. Requests outside
+    # it (NROC rows for a PSA physician admin) render read-only.
+    act_types = _scope_types(profile)
     physicians = Physician.objects.filter(
         is_active=True, physician_type__in=filter_types)
 
@@ -537,6 +556,7 @@ def time_off_list(request):
             'is_own': viewer_physician is not None and req.physician_id == viewer_physician.pk,
             'day_details': day_details,
             'has_pending_days': any(d['day'].status == 'pending' for d in day_details),
+            'can_act': can_approve and req.physician.physician_type in act_types,
         })
 
     # Locum-assignment popup: opened right after a day is approved
@@ -551,6 +571,9 @@ def time_off_list(request):
                 pk=int(assign_req_id))
         except (TimeOffRequest.DoesNotExist, ValueError, TypeError):
             popup_req = None
+        if (popup_req is not None
+                and popup_req.physician.physician_type not in act_types):
+            popup_req = None  # view-only for this login — no assignment popup
         if popup_req is not None and popup_req.status != 'cancelled':
             popup_req.ensure_day_rows()
             approved_days = list(popup_req.days.filter(
@@ -598,6 +621,7 @@ def time_off_list(request):
         'is_physician_admin': is_physician_admin,
         'is_nursing': is_nursing,
         'can_approve': can_approve,
+        'show_group_badge': is_nursing or len(filter_types) > 1,
         'assign_req_ctx': assign_req_ctx,
     })
 
@@ -1626,10 +1650,28 @@ def calendar_view(request):
     Uses the same layering as the clinics page: weekly schedule -> legacy
     clinic affiliation fallback -> one-day reassignments, plus approved
     time off for the 'off' list.
+
+    Optional ?physician=<pk> filter: the grid then shows, in each day cell,
+    where and when that one physician is working (clinic + AM/PM/Full day),
+    whether they are off, and — for locums — who they are covering. The day
+    panel is narrowed to the same physician.
     """
     today = date.today()
     year = _int_param(request, 'year', today.year)
     month = _int_param(request, 'month', today.month)
+
+    # Physician filter (any active physician; unknown ids are ignored)
+    selected = None
+    sel_raw = request.GET.get('physician', '')
+    if sel_raw.isdigit():
+        selected = Physician.objects.filter(pk=int(sel_raw), is_active=True).first()
+    filter_groups = []
+    active = list(Physician.objects.filter(is_active=True).order_by(
+        'last_name', 'first_name'))
+    for label, ptype in (('NROC', 'regular'), ('PSA', 'psa'), ('Locums', 'locum')):
+        members = [p for p in active if p.physician_type == ptype]
+        if members:
+            filter_groups.append({'label': label, 'physicians': members})
     if not (1 <= month <= 12):
         month = today.month
     if not (2000 <= year <= 2100):
@@ -1685,6 +1727,16 @@ def calendar_view(request):
             covered_physician__isnull=False,
             ).select_related('covering_physician', 'covered_physician'):
         cover_by_date.setdefault(ca.date, {})[ca.covered_physician_id] = ca.covering_physician
+
+    # Shifts the selected physician is covering as a locum: date -> [assignment]
+    sel_covering = {}
+    if selected is not None:
+        for ca in CoverageAssignment.objects.filter(
+                covering_physician=selected, no_coverage_needed=False,
+                date__gte=span_start, date__lte=span_end,
+                ).select_related('clinic', 'covered_physician').order_by('date'):
+            sel_covering.setdefault(ca.date, []).append(ca)
+    sel_days_working = sel_days_off = 0
 
     holidays, extra = set(), set()
     for y in {span_start.year, span_end.year}:
@@ -1751,6 +1803,7 @@ def calendar_view(request):
                             people.items(),
                             key=lambda kv: (kv[0].last_name, kv[0].first_name)):
                         staff.append({
+                            'id': p.id,
                             'name': str(p),
                             'initials': f"{p.first_name[:1]}{p.last_name[:1]}".upper(),
                             'label': ('Full day' if sessions >= {'am', 'pm'}
@@ -1775,6 +1828,52 @@ def calendar_view(request):
                     {'name': str(p), 'psa': p.is_psa,
                      'covered_by': str(covers[p.id]) if p.id in covers else None}
                     for p in off_sorted]
+
+            # ── Physician filter: this one physician's day ────────────────
+            if selected is not None:
+                mine = []
+                for c in summary['clinics']:
+                    for st in c['staff']:
+                        if st['id'] == selected.id:
+                            mine.append({
+                                'clinic': c['name'], 'label': st['label'],
+                                'out': st['out'], 'reassigned': st['reassigned'],
+                                'covering': None,
+                            })
+                covering = []
+                for ca in sel_covering.get(day, []):
+                    covered = str(ca.covered_physician) if ca.covered_physician else None
+                    hours = f'{ca.hours.normalize():f} hrs' if ca.hours else ''
+                    covering.append({'clinic': ca.clinic.name, 'hours': hours,
+                                     'for': covered})
+                    mine.append({
+                        'clinic': ca.clinic.name, 'label': hours,
+                        'out': False, 'reassigned': False,
+                        'covering': covered or 'clinic coverage',
+                    })
+                is_off = any(p.id == selected.id for p in cell['off'])
+                cell['mine'] = mine
+                cell['mine_off'] = is_off
+                cell['mine_covered_by'] = next(
+                    (o['covered_by'] for o in summary.get('off_detail', [])
+                     if o['name'] == str(selected) and is_off), None)
+                # Narrow the click panel to the selected physician
+                summary['clinics'] = [
+                    {'name': c['name'],
+                     'staff': [st for st in c['staff'] if st['id'] == selected.id]}
+                    for c in summary['clinics']
+                    if any(st['id'] == selected.id for st in c['staff'])]
+                summary['off_detail'] = [
+                    o for o in summary.get('off_detail', [])
+                    if is_off and o['name'] == str(selected)]
+                summary['off'] = [o['name'] for o in summary['off_detail']]
+                summary['covering'] = covering
+                cell['off'] = [p for p in cell['off'] if p.id == selected.id]
+                if day.month == month:
+                    if is_off:
+                        sel_days_off += 1
+                    elif any(not m['out'] for m in mine):
+                        sel_days_working += 1
             day_summaries[day.isoformat()] = summary
             row.append(cell)
         weeks_data.append(row)
@@ -1787,6 +1886,12 @@ def calendar_view(request):
         'today': today,
         'day_summaries': day_summaries,
         'weekday_headers': ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        'filter_groups': filter_groups,
+        'selected_physician': selected,
+        'sel_days_working': sel_days_working,
+        'sel_days_off': sel_days_off,
+        'view_year': year,
+        'view_month': month,
     })
 
 
@@ -2071,12 +2176,15 @@ def locum_contacts(request):
     })
 
 
-@admin_required
+@locum_contacts_access_required
 def locum_reports(request):
     """Monthly timesheet-style report for one locum: date, hours, facility,
     and supervising (covered) physician per shift, mirroring the Northside
     physician time sheet. Each shift defaults to 8 hours unless the coverage
     record has explicit hours.
+
+    Open to admins and PSA physician administrators (same rule as the Locum
+    Contacts page). The page is read-only: it only runs and prints reports.
     """
     today = date.today()
     locums = Physician.objects.filter(

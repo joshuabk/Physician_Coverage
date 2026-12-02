@@ -50,10 +50,12 @@ def login_required_custom(view_func):
     return wrapper
 
 def clinic_access_required(view_func):
-    """Allow admins and nursing logins.
+    """Allow admins, nursing logins, and PSA physician administrators
+    (scope 'psa' or 'all').
 
-    The clinics page is the one page a nursing login may view, so it can't use
-    admin_required. Physicians (and any other non-admin) are sent to their own
+    The clinics page is read-only for everyone but admins: the template only
+    renders edit controls for admins and every write view is admin_required.
+    Physicians and NROC physician administrators are sent to their own
     landing page.
     """
     @wraps(view_func)
@@ -61,7 +63,9 @@ def clinic_access_required(view_func):
         if not request.user.is_authenticated:
             return redirect(f'/login/?next={request.path}')
         profile = _ensure_profile(request)
-        if not (profile.is_admin or profile.is_nursing):
+        psa_physician_admin = (
+            profile.is_physician_admin and profile.scope in ('psa', 'all'))
+        if not (profile.is_admin or profile.is_nursing or psa_physician_admin):
             messages.error(request, 'You do not have permission to access that page.')
             return redirect('time_off_list')
         return view_func(request, *args, **kwargs)

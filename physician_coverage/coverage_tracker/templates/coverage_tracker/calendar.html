@@ -5,12 +5,36 @@
 <div class="page-header">
   <h1>Monthly Schedule</h1>
   <div class="flex items-center gap-2">
-    <a href="/calendar/?year={{ prev_month.year }}&month={{ prev_month.month }}" class="btn btn-ghost btn-sm">← {{ prev_month|date:"M Y" }}</a>
+    <a href="/calendar/?year={{ prev_month.year }}&month={{ prev_month.month }}{% if selected_physician %}&physician={{ selected_physician.pk }}{% endif %}" class="btn btn-ghost btn-sm">← {{ prev_month|date:"M Y" }}</a>
     <span style="font-weight:600;min-width:150px;text-align:center;">{{ month_label }}</span>
-    <a href="/calendar/?year={{ next_month.year }}&month={{ next_month.month }}" class="btn btn-ghost btn-sm">{{ next_month|date:"M Y" }} →</a>
-    <a href="/calendar/" class="btn btn-ghost btn-sm">Today</a>
+    <a href="/calendar/?year={{ next_month.year }}&month={{ next_month.month }}{% if selected_physician %}&physician={{ selected_physician.pk }}{% endif %}" class="btn btn-ghost btn-sm">{{ next_month|date:"M Y" }} →</a>
+    <a href="/calendar/{% if selected_physician %}?physician={{ selected_physician.pk }}{% endif %}" class="btn btn-ghost btn-sm">Today</a>
   </div>
 </div>
+
+<!-- Physician filter: show where and when one physician is working -->
+<form method="get" action="/calendar/" style="display:flex; gap:10px; margin-bottom:1rem; flex-wrap:wrap; align-items:center;">
+  <input type="hidden" name="year" value="{{ view_year }}">
+  <input type="hidden" name="month" value="{{ view_month }}">
+  <select name="physician" class="form-control" style="width:auto;" onchange="this.form.submit()">
+    <option value="">All Physicians</option>
+    {% for g in filter_groups %}
+    <optgroup label="{{ g.label }}">
+      {% for p in g.physicians %}
+      <option value="{{ p.pk }}" {% if selected_physician and selected_physician.pk == p.pk %}selected{% endif %}>{{ p }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endfor %}
+  </select>
+  <noscript><button type="submit" class="btn btn-ghost">Filter</button></noscript>
+  {% if selected_physician %}
+  <a href="/calendar/?year={{ view_year }}&month={{ view_month }}" class="btn btn-ghost">Clear</a>
+  <span class="text-muted text-sm">
+    <strong style="color:var(--text);">{{ selected_physician }}</strong> in {{ month_label }}:
+    {{ sel_days_working }} day{{ sel_days_working|pluralize }} working{% if sel_days_off %}, <span style="color:var(--red);">{{ sel_days_off }} off</span>{% endif %}
+  </span>
+  {% endif %}
+</form>
 
 <style>
   .cal-table { width:100%; border-collapse:collapse; table-layout:fixed; }
@@ -23,6 +47,11 @@
   .cal-daynum { font-size:11.5px; font-weight:600; margin-bottom:2px; }
   .cal-daynum .cal-today-dot { display:inline-block; background:var(--teal); color:#fff; border-radius:50%; width:17px; height:17px; line-height:17px; text-align:center; }
   .cal-off-chip { color:var(--red); font-weight:600; font-size:10px; }
+  .cal-mine { font-size:10.5px; line-height:1.3; margin-top:1px; overflow:hidden; text-overflow:ellipsis; }
+  .cal-mine .cal-mine-clinic { color:var(--amber); font-weight:600; }
+  .cal-mine .cal-mine-when { color:var(--text-2); }
+  .cal-mine.cal-mine-out .cal-mine-clinic, .cal-mine.cal-mine-out .cal-mine-when { color:var(--text-3); text-decoration:line-through; }
+  .cal-mine-sub { font-size:10px; color:var(--green); }
 </style>
 
 <div class="grid" style="grid-template-columns: 1fr 320px; gap:1.5rem; align-items:start;">
@@ -39,8 +68,20 @@
               {% if cell.is_workday %}data-date="{{ cell.date|date:'Y-m-d' }}"{% endif %}>
             <div class="cal-daynum">
               {% if cell.is_today %}<span class="cal-today-dot">{{ cell.date.day }}</span>{% else %}{{ cell.date.day }}{% endif %}
-              {% if cell.off %}<span class="cal-off-chip"> {{ cell.off|length }} off</span>{% endif %}
+              {% if selected_physician %}
+                {% if cell.mine_off %}<span class="cal-off-chip"> Off</span>{% endif %}
+              {% elif cell.off %}<span class="cal-off-chip"> {{ cell.off|length }} off</span>{% endif %}
             </div>
+            {% if selected_physician %}
+              {% for m in cell.mine %}
+              <div class="cal-mine {% if m.out %}cal-mine-out{% endif %}" title="{{ m.clinic }}{% if m.label %} — {{ m.label }}{% endif %}{% if m.covering %} (covering {{ m.covering }}){% endif %}">
+                <span class="cal-mine-clinic">{{ m.clinic }}</span>{% if m.label %} <span class="cal-mine-when">· {{ m.label }}</span>{% endif %}
+                {% if m.reassigned %}<span style="color:var(--amber);" title="Reassigned for this day">↔</span>{% endif %}
+              </div>
+              {% if m.covering %}<div class="cal-mine-sub">for {{ m.covering }}</div>{% endif %}
+              {% endfor %}
+              {% if cell.mine_off and cell.mine_covered_by %}<div class="cal-mine-sub">↳ {{ cell.mine_covered_by }}</div>{% endif %}
+            {% endif %}
           </td>
           {% endfor %}
         </tr>
@@ -52,7 +93,7 @@
   <!-- Day summary panel -->
   <div class="card" id="day-panel">
     <div class="card-title" id="panel-date">Select a day</div>
-    <div id="panel-body" class="text-muted text-sm">Click any weekday on the calendar to see who is at each clinic and who is off.</div>
+    <div id="panel-body" class="text-muted text-sm" data-filtered="{% if selected_physician %}1{% endif %}">{% if selected_physician %}Click any weekday to see where {{ selected_physician }} is working that day.{% else %}Click any weekday on the calendar to see who is at each clinic and who is off.{% endif %}</div>
     <div style="margin-top:12px;">
       <a id="panel-clinics-link" href="#" class="btn btn-ghost btn-sm" style="display:none;">Open on Clinics page →</a>
     </div>
@@ -72,6 +113,7 @@
   const panelDate = document.getElementById('panel-date');
   const panelBody = document.getElementById('panel-body');
   const clinicsLink = document.getElementById('panel-clinics-link');
+  const filtered = panelBody.dataset.filtered === '1';
   let selected = null;
 
   function esc(t) {
@@ -92,8 +134,19 @@
     if (!day.workday) {
       html = '<div class="text-muted">Not a clinic day.</div>';
     } else {
-      if (day.clinics.length === 0) {
-        html += '<div class="text-muted" style="margin-bottom:10px;">No physicians scheduled.</div>';
+      var covering = day.covering || [];
+      if (day.clinics.length === 0 && !(filtered && (covering.length || day.off.length))) {
+        html += '<div class="text-muted" style="margin-bottom:10px;">' + (filtered ? 'Not scheduled at a clinic.' : 'No physicians scheduled.') + '</div>';
+      }
+      if (covering.length) {
+        html += '<div style="margin-bottom:10px;">';
+        html += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--green);font-weight:600;margin-bottom:4px;">Locum coverage</div>';
+        covering.forEach(function (c) {
+          html += '<div style="font-size:13px;padding:2px 0;"><span style="color:var(--amber);">' + esc(c.clinic) + '</span>'
+            + (c.hours ? ' <span class="badge" style="background:var(--bg-3);color:var(--text-2);">' + esc(c.hours) + '</span>' : '')
+            + (c['for'] ? ' <span class="text-muted">covering ' + esc(c['for']) + '</span>' : '') + '</div>';
+        });
+        html += '</div>';
       }
       day.clinics.forEach(function (c) {
         html += '<div style="margin-bottom:10px;">';
