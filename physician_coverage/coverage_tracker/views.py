@@ -1531,16 +1531,23 @@ def clinic_list(request):
     )
 
 
+    # Out physicians whose absence was resolved as "no coverage needed".
+    # They are still OUT (and must show as out, like on the calendar); the
+    # marker only means nobody has to be found to cover them.
+    no_cov_reasons = dict(
+        CoverageAssignment.objects.filter(
+            date=view_date, no_coverage_needed=True,
+            covered_physician__isnull=False,
+        ).values_list('covered_physician_id', 'no_coverage_reason')
+    )
+    no_cov_physician_ids = set(no_cov_reasons)
+    listed_ids = set()   # everyone who appears under some clinic today
+
     clinic_data = []
     for clinic in clinics:
         assignments = CoverageAssignment.objects.filter(
             clinic=clinic, date=view_date, no_coverage_needed=False       # ← added
         ).select_related('covering_physician', 'covered_physician')
-        no_cov_physician_ids = set(                                       # ← NEW
-        CoverageAssignment.objects.filter(
-            date=view_date, no_coverage_needed=True
-        ).values_list('covered_physician_id', flat=True)
-        )
         # Staff for this clinic today (half-day aware; weekly schedule,
         # legacy affiliation, and day reassignments were merged above).
         staff_today = []
@@ -1549,14 +1556,20 @@ def clinic_list(request):
                 'physician': p,
                 'label': 'Full day' if sessions >= {'am', 'pm'}
                          else ('AM' if 'am' in sessions else 'PM'),
-                'is_out': p.id in out_ids and p.id not in no_cov_physician_ids,
+                'is_out': p.id in out_ids,
+                'no_coverage': p.id in out_ids and p.id in no_cov_physician_ids,
+                'no_coverage_reason': no_cov_reasons.get(p.id) or '',
                 'reassigned': any(
                     (p.id, s, clinic.id) in reassigned_slots for s in sessions
                 ),
             })
         staff_today.sort(key=lambda s: (s['physician'].last_name,
                                         s['physician'].first_name))
-        regular_out = [s['physician'] for s in staff_today if s['is_out']]
+        listed_ids.update(s['physician'].id for s in staff_today)
+        # Out AND still needing a decision about coverage (drives the
+        # "Locum Coverage" block and the "Coverage needed" warning).
+        regular_out = [s['physician'] for s in staff_today
+                       if s['is_out'] and not s['no_coverage']]
         clinic_data.append({
             'clinic': clinic,
             'assignments': assignments,
@@ -1576,8 +1589,17 @@ def clinic_list(request):
         coverage_assignments__date=view_date
     )
 
+    # Off today but not on any clinic's schedule for this day (e.g. an admin
+    # day): no clinic card would mention them, yet the calendar lists them
+    # as off — so list them here too.
+    off_elsewhere = list(Physician.objects.filter(
+        pk__in=out_ids - listed_ids, is_active=True,
+        physician_type__in=['regular', 'psa'],
+    ).order_by('last_name', 'first_name'))
+
     return render(request, 'coverage_tracker/clinic_list.html', {
         'clinic_data': clinic_data,
+        'off_elsewhere': off_elsewhere,
         'view_date': view_date,
         'available_locums': available_locums,
         'reassignments': reassignments,
