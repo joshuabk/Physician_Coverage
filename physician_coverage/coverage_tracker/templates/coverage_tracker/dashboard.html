@@ -11,6 +11,14 @@
       <label style="font-size:12px;color:var(--text-3);">Year</label>
       <input type="number" name="year" value="{{ year }}" min="2020" max="2035" style="width:76px;background:var(--card);border:1px solid var(--border-2);border-radius:7px;color:var(--text);padding:5px 9px;font-size:13px;outline:none;">
       <button type="submit" class="btn btn-ghost btn-sm">Go</button>
+      {% if is_admin %}
+      <label for="cost-view" style="font-size:12px;color:var(--text-3);margin-left:6px;">Locum costs</label>
+      <select id="cost-view" name="cost_view" class="form-control" onchange="this.form.submit()" style="width:auto;padding:5px 9px;font-size:13px;">
+        <option value="occurred"{% if cost_view == 'occurred' %} selected{% endif %}>Completed</option>
+        <option value="all"{% if cost_view == 'all' %} selected{% endif %}>Completed + Scheduled</option>
+      </select>
+      {% if request.GET.cost_year %}<input type="hidden" name="cost_year" value="{{ cost_year }}">{% endif %}
+      {% endif %}
     </form>
     <a href="/time-off/add/" class="btn btn-ghost">+ Time Off</a>
     <a href="/coverage/add/" class="btn btn-primary">+ Assign Locum</a>
@@ -39,12 +47,12 @@
   <div class="stat-card">
     <div class="stat-label">FY{{  cost_year }} Locum Hours</div>
     <div class="stat-value" style="color:var(--amber);">{{ total_locum_hours }}</div>
-    <div class="stat-sub">total hours worked</div>
+    <div class="stat-sub">{% if cost_view == 'all' %}completed + scheduled{% else %}completed through {{ today|date:"M j" }}{% endif %}</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">FY{{  cost_year }} Locum Cost</div>
     <div class="stat-value" style="color:var(--amber); font-size:20px;">${{ total_locum_cost|floatformat:0 }}</div>
-    <div class="stat-sub">total spend</div>
+    <div class="stat-sub">{% if cost_view == 'all' %}completed + scheduled{% else %}completed through {{ today|date:"M j" }}{% endif %}</div>
   </div>
   {% endif %}
   {% if is_admin %}
@@ -108,6 +116,9 @@
       <span>FY{{  cost_year }} Locum Cost Summary</span>
       <a href="/locum-costs/?year={{ cost_year}}" class="btn btn-ghost btn-sm">Full report</a>
     </div>
+    <p class="text-muted text-sm" style="margin:0 0 8px;">
+      {% if cost_view == 'all' %}All assignments in FY{{ cost_year }}, including coverage scheduled after today.{% else %}Assignments dated {{ today|date:"M j, Y" }} or earlier. Future coverage is not included.{% endif %}
+    </p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Locum</th><th>Rate/hr</th><th>Hours</th><th>Cost</th></tr></thead>

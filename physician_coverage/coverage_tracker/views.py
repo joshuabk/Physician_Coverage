@@ -122,6 +122,12 @@ def dashboard(request):
     fy_start, fy_end = fiscal_year_range(year)
     # Locum cost figures stay on the calendar year
     cost_year = _int_param(request, 'cost_year', current_locum_fiscal_year())
+    # Locum cost view: 'occurred' (default) counts only assignments dated
+    # today or earlier; 'all' also includes coverage scheduled for the future.
+    cost_view = request.GET.get('cost_view', 'occurred')
+    if cost_view not in ('occurred', 'all'):
+        cost_view = 'occurred'
+    cost_through = today if cost_view == 'occurred' else None
 
     regular_physicians = Physician.objects.filter(is_active=True, physician_type='regular')
     locum_physicians = Physician.objects.filter(is_active=True, physician_type='locum')
@@ -175,8 +181,8 @@ def dashboard(request):
     total_locum_cost = Decimal('0.00')
     total_locum_hours = 0
     for p in locum_physicians:
-        hours = p.total_coverage_hours(cost_year)
-        cost = p.total_coverage_cost(cost_year)
+        hours = p.total_coverage_hours(cost_year, through=cost_through)
+        cost = p.total_coverage_cost(cost_year, through=cost_through)
         total_locum_cost += cost
         total_locum_hours += hours
         locum_summaries.append({
@@ -192,6 +198,7 @@ def dashboard(request):
         'fy_start': fy_start,      
         'fy_end': fy_end,         
         'cost_year': cost_year,
+        'cost_view': cost_view,
         'today': today,
         'regular_physicians': regular_physicians,
         'locum_physicians': locum_physicians,

@@ -218,25 +218,34 @@ class Physician(models.Model):
             covering_physician=self, date__gte=fy_start, date__lte=fy_end
         ).count()
     
-    def total_coverage_hours(self, year=None):
-        """Coverage hours worked in a locum fiscal year (Oct 1 – Sep 30)."""
+    def total_coverage_hours(self, year=None, through=None):
+        """Coverage hours in a locum fiscal year.
+
+        `through` (optional date) caps the range: only assignments dated on
+        or before it are counted, e.g. through=today for hours already worked.
+        """
         if year is None:
             year = current_locum_fiscal_year()
         fy_start, fy_end = locum_fiscal_year_range(year)
+        if through is not None:
+            fy_end = min(fy_end, through)
         from django.db.models import Sum
         result = CoverageAssignment.objects.filter(
             covering_physician=self, date__gte=fy_start, date__lte=fy_end
         ).aggregate(total=Sum('hours'))
         return result['total'] or Decimal('0.00')
 
-    def total_coverage_cost(self, year=None):
-        """Coverage cost accrued in a locum fiscal year (Oct 1 – Sep 30).
+    def total_coverage_cost(self, year=None, through=None):
+        """Coverage cost in a locum fiscal year.
 
-        Totals reset every October 1 (fiscal year ends 9/30).
+        `through` (optional date) caps the range: only assignments dated on
+        or before it are counted, e.g. through=today for cost already incurred.
         """
         if year is None:
             year = current_locum_fiscal_year()
         fy_start, fy_end = locum_fiscal_year_range(year)
+        if through is not None:
+            fy_end = min(fy_end, through)
         assignments = CoverageAssignment.objects.filter(
             covering_physician=self, date__gte=fy_start, date__lte=fy_end
         )
