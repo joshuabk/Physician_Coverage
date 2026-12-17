@@ -35,6 +35,11 @@ urlpatterns = [
     # Calendar
     path('calendar/', views.calendar_view, name='calendar'),
 
+    # Extra work days (admin only): turn a Saturday/Sunday into a work day
+    path('work-days/', views.work_days, name='work_days'),
+    path('work-days/add/', views.add_work_day, name='add_work_day'),
+    path('work-days/<int:pk>/remove/', views.remove_work_day, name='remove_work_day'),
+
     # Clinics & Coverage
     path('clinics/', views.clinic_list, name='clinic_list'),
     path('clinics/assign-day/', views.assign_day_coverage, name='assign_day_coverage'),

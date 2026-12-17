@@ -1,0 +1,209 @@
+{% extends "coverage_tracker/base.html" %}
+{% block title %}Work Days — PhysicianCoverage{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Extra Work Days</h1>
+    <p class="text-muted text-sm mt-1">
+      Turn a Saturday or Sunday into a work day, so time off is tracked for that day
+      and locum coverage can be assigned and paid like any weekday.
+    </p>
+  </div>
+  <a href="/calendar/" class="btn btn-ghost">← Calendar</a>
+</div>
+
+{% if preview_add %}
+{# ── Step 2 of adding: show what changes, then confirm ───────────────── #}
+<div class="card" style="border-color:rgba(245,166,35,0.4); margin-bottom:1.5rem;">
+  <div class="card-title">Confirm new work day</div>
+  <p style="font-size:15px; font-weight:600; margin-bottom:0.5rem;">{{ preview_add.date|date:"l, F j, Y" }}</p>
+  {% if preview_add.note %}<p class="text-muted text-sm mb-1">Note: {{ preview_add.note }}</p>{% endif %}
+
+  {% if preview_add.effects %}
+  <p class="text-sm" style="color:var(--amber); margin:0.75rem 0 0.5rem;">
+    {{ preview_add.effects|length }} existing time-off request{{ preview_add.effects|length|pluralize }}
+    span{{ preview_add.effects|length|pluralize:"s," }} this date. Each one gets this day added:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Physician</th><th>Request</th><th>Type</th><th>This day will be</th></tr></thead>
+      <tbody>
+        {% for e in preview_add.effects %}
+        <tr>
+          <td>{{ e.req.physician }}</td>
+          <td>{{ e.req.start_date|date:"M j" }} – {{ e.req.end_date|date:"M j, Y" }}</td>
+          <td>{{ e.req.get_request_type_display }}</td>
+          <td>
+            <span class="badge badge-{{ e.status }}">{{ e.status|capfirst }}</span>
+            {% if e.status == 'approved' %}<span class="text-muted text-sm">counts as a day off (charged to the balance)</span>
+            {% elif e.status == 'pending' %}<span class="text-muted text-sm">waits for approval</span>
+            {% else %}<span class="text-muted text-sm">not charged</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="text-muted text-sm mt-1">
+    If a physician was not due to work that day, deny just that day on the Time Off page afterwards and it will not be charged.
+  </p>
+  {% else %}
+  <p class="text-muted text-sm" style="margin:0.75rem 0;">No existing time-off requests span this date.</p>
+  {% endif %}
+
+  <form method="post" action="/work-days/add/" class="mt-2">
+    {% csrf_token %}
+    <input type="hidden" name="date" value="{{ preview_add.date|date:'Y-m-d' }}">
+    <input type="hidden" name="note" value="{{ preview_add.note }}">
+    <input type="hidden" name="confirm" value="1">
+    <div class="flex gap-2">
+      <button type="submit" class="btn btn-primary">Yes, make it a work day</button>
+      <a href="/work-days/" class="btn btn-ghost">Cancel</a>
+    </div>
+  </form>
+</div>
+
+{% elif preview_remove %}
+{# ── Confirm removal ─────────────────────────────────────────────────── #}
+<div class="card" style="border-color:rgba(224,84,84,0.4); margin-bottom:1.5rem;">
+  <div class="card-title">Confirm removal</div>
+  <p style="font-size:15px; font-weight:600; margin-bottom:0.5rem;">
+    {{ preview_remove.work_day.date|date:"l, F j, Y" }} goes back to a normal weekend day
+  </p>
+
+  {% if preview_remove.effects %}
+  <p class="text-sm" style="color:var(--amber); margin:0.75rem 0 0.5rem;">
+    This day will be taken off {{ preview_remove.effects|length }} time-off request{{ preview_remove.effects|length|pluralize }}:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Physician</th><th>Request</th><th>Type</th><th>This day is now</th><th>After removal</th></tr></thead>
+      <tbody>
+        {% for e in preview_remove.effects %}
+        <tr>
+          <td>{{ e.req.physician }}</td>
+          <td>{{ e.req.start_date|date:"M j" }} – {{ e.req.end_date|date:"M j, Y" }}</td>
+          <td>{{ e.req.get_request_type_display }}</td>
+          <td><span class="badge badge-{{ e.status }}">{{ e.status|capfirst }}</span></td>
+          <td class="text-sm">
+            {% if e.status == 'approved' %}no longer charged to the balance{% else %}day removed{% endif %}{% if e.days_left <= 0 %}
+            <span style="color:var(--red);">· request will have no work days left</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-muted text-sm" style="margin:0.75rem 0;">No time-off requests are affected.</p>
+  {% endif %}
+
+  {% if preview_remove.assignments %}
+  <p class="text-sm" style="color:var(--amber); margin:1rem 0 0.5rem;">
+    {{ preview_remove.assignments|length }} coverage assignment{{ preview_remove.assignments|length|pluralize }} on this date
+    will be <strong>kept</strong> so locum pay history is not lost. Remove them on the Clinics page if the day was not worked:
+  </p>
+  <ul class="text-sm" style="margin-left:1.25rem; color:var(--text-2);">
+    {% for a in preview_remove.assignments %}
+    <li>
+      {{ a.clinic }} —
+      {% if a.covering_physician %}{{ a.covering_physician }}{% else %}no coverage needed{% endif %}
+      {% if a.covered_physician %}(for {{ a.covered_physician }}){% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <form method="post" action="/work-days/{{ preview_remove.work_day.pk }}/remove/" class="mt-2">
+    {% csrf_token %}
+    <input type="hidden" name="confirm" value="1">
+    <div class="flex gap-2">
+      <button type="submit" class="btn btn-danger">Yes, remove this work day</button>
+      <a href="/work-days/" class="btn btn-ghost">Cancel</a>
+    </div>
+  </form>
+</div>
+
+{% else %}
+{# ── Add form ────────────────────────────────────────────────────────── #}
+<div class="card" style="margin-bottom:1.5rem;">
+  <div class="card-title">Add a work day</div>
+  <form method="post" action="/work-days/add/" style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+    {% csrf_token %}
+    <div class="form-group" style="margin-bottom:0;">
+      <label for="id_work_day_date">Date (Saturday or Sunday)</label>
+      <input type="date" name="date" id="id_work_day_date" class="form-control" style="width:auto;" required>
+    </div>
+    <div class="form-group" style="margin-bottom:0; flex:1; min-width:220px;">
+      <label for="id_work_day_note">Note (optional)</label>
+      <input type="text" name="note" id="id_work_day_note" class="form-control" maxlength="200" placeholder="e.g. Sunday before Christmas">
+    </div>
+    <button type="submit" class="btn btn-primary">Review &amp; add</button>
+  </form>
+  <p class="text-muted text-sm mt-1">Nothing is saved until you confirm on the next screen.</p>
+</div>
+{% endif %}
+
+<div class="card" style="margin-bottom:1.5rem;">
+  <div class="card-title">Upcoming extra work days</div>
+  {% if upcoming or automatic %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>Note</th><th>Added by</th><th></th></tr></thead>
+      <tbody>
+        {% for w in upcoming %}
+        <tr>
+          <td><a href="/clinics/?date={{ w.date|date:'Y-m-d' }}" style="color:var(--text); font-weight:500;">{{ w.date|date:"l, M j, Y" }}</a></td>
+          <td class="text-sm">{{ w.note|default:"—" }}</td>
+          <td class="text-muted text-sm">{{ w.created_by.get_full_name|default:w.created_by.username|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
+          <td style="text-align:right;">
+            <form method="post" action="/work-days/{{ w.pk }}/remove/" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-danger btn-sm">Remove…</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% for d in automatic %}
+        <tr>
+          <td><a href="/clinics/?date={{ d|date:'Y-m-d' }}" style="color:var(--text); font-weight:500;">{{ d|date:"l, M j, Y" }}</a></td>
+          <td class="text-sm">Sunday before Thanksgiving</td>
+          <td class="text-muted text-sm">Automatic every year</td>
+          <td></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">No extra work days coming up.</div>
+  {% endif %}
+</div>
+
+{% if past %}
+<div class="card">
+  <div class="card-title">Past extra work days</div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>Note</th><th>Added by</th><th></th></tr></thead>
+      <tbody>
+        {% for w in past %}
+        <tr>
+          <td><a href="/clinics/?date={{ w.date|date:'Y-m-d' }}" style="color:var(--text); font-weight:500;">{{ w.date|date:"l, M j, Y" }}</a></td>
+          <td class="text-sm">{{ w.note|default:"—" }}</td>
+          <td class="text-muted text-sm">{{ w.created_by.get_full_name|default:w.created_by.username|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
+          <td style="text-align:right;">
+            <form method="post" action="/work-days/{{ w.pk }}/remove/" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-danger btn-sm">Remove…</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

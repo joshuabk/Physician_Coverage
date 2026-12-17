@@ -9,6 +9,9 @@
     <span style="font-weight:600;min-width:150px;text-align:center;">{{ month_label }}</span>
     <a href="/calendar/?year={{ next_month.year }}&month={{ next_month.month }}{% if selected_physician %}&physician={{ selected_physician.pk }}{% endif %}" class="btn btn-ghost btn-sm">{{ next_month|date:"M Y" }} →</a>
     <a href="/calendar/{% if selected_physician %}?physician={{ selected_physician.pk }}{% endif %}" class="btn btn-ghost btn-sm">Today</a>
+    {% if request.user.profile.is_admin %}
+    <a href="/work-days/" class="btn btn-ghost btn-sm" title="Turn a Saturday or Sunday into a work day">Work Days</a>
+    {% endif %}
   </div>
 </div>
 

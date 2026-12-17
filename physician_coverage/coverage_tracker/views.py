@@ -34,8 +34,8 @@ from django.core.exceptions import ValidationError
 from .models import (
     Physician, Clinic, TimeOffRequest, CoverageAssignment, PhysicianAvailability,
     CoverageRequest, UserProfile, OnCallSchedule, ClinicSchedule, DayReassignment,
-    TimeOffDay,
-    get_holidays, get_extra_workdays, is_workday, current_fiscal_year, fiscal_year_range, fiscal_year_range,
+    TimeOffDay, ExtraWorkday,
+    get_holidays, get_extra_workdays, get_auto_extra_workdays, is_workday, current_fiscal_year, fiscal_year_range, fiscal_year_range,
     current_locum_fiscal_year, locum_fiscal_year_range,
 )
 
@@ -3331,4 +3331,162 @@ def delete_on_call(request, pk):
         return redirect('on_call_schedule')
     return render(request, 'coverage_tracker/on_call_confirm_delete.html', {
         'entry': entry,
-    })
+    })
+
+
+# ─── Work Days (Admin only) ────────────────────────────────────────────
+# Turn a Saturday or Sunday into a work day (rare: e.g. the Sunday before
+# Christmas) so time off is tracked per day and locum coverage can be
+# assigned and costed for it. See models.ExtraWorkday.
+
+def _parse_iso_date(value):
+    try:
+        return datetime.datetime.strptime((value or '').strip(), '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _time_off_spanning(day):
+    """Non-cancelled time-off requests whose date range includes `day`."""
+    return (TimeOffRequest.objects
+            .filter(start_date__lte=day, end_date__gte=day)
+            .exclude(status='cancelled')
+            .select_related('physician')
+            .prefetch_related('days')
+            .order_by('physician__last_name', 'physician__first_name', 'start_date'))
+
+
+def _work_day_add_effects(day):
+    """What adding `day` as a work day does to each existing request."""
+    effects = []
+    for req in _time_off_spanning(day):
+        # Same rule as TimeOffRequest.ensure_day_rows(): the new day inherits
+        # an approved/denied request's status, otherwise it starts pending.
+        status = req.status if req.status in ('approved', 'denied') else 'pending'
+        effects.append({'req': req, 'status': status})
+    return effects
+
+
+def _work_day_remove_effects(day):
+    """What removing `day` does to each existing request."""
+    effects = []
+    for req in _time_off_spanning(day):
+        rows = list(req.days.all())
+        if rows:
+            row = next((d for d in rows if d.date == day), None)
+            if row is None:
+                continue
+            status = row.status
+            days_left = len(rows) - 1
+        else:
+            status = req.status  # legacy request without per-day rows
+            days_left = len(req.workdays()) - 1
+        effects.append({'req': req, 'status': status, 'days_left': days_left})
+    return effects
+
+
+def _resync_time_off_for(day):
+    """Bring per-day rows in line after `day` became / stopped being a work
+    day. Legacy requests (no day rows) compute their days on the fly and need
+    nothing. Returns the number of requests whose rows were re-synced."""
+    count = 0
+    for req in _time_off_spanning(day):
+        if not list(req.days.all()):
+            continue
+        req.ensure_day_rows()
+        req.sync_status_from_days()
+        count += 1
+    return count
+
+
+def _work_days_context(**extra):
+    today = date.today()
+    manual = list(ExtraWorkday.objects.select_related('created_by'))
+    automatic = sorted(
+        d for y in (today.year, today.year + 1)
+        for d in get_auto_extra_workdays(y) if d >= today)
+    ctx = {
+        'upcoming': [w for w in manual if w.date >= today],
+        'past': sorted((w for w in manual if w.date < today),
+                       key=lambda w: w.date, reverse=True),
+        'automatic': automatic,
+        'today': today,
+    }
+    ctx.update(extra)
+    return ctx
+
+
+@admin_required
+def work_days(request):
+    return render(request, 'coverage_tracker/work_days.html', _work_days_context())
+
+
+@admin_required
+def add_work_day(request):
+    if request.method != 'POST':
+        return redirect('work_days')
+
+    day = _parse_iso_date(request.POST.get('date'))
+    note = (request.POST.get('note') or '').strip()[:200]
+    if day is None:
+        messages.error(request, 'Pick a date.')
+        return redirect('work_days')
+
+    work_day = ExtraWorkday(date=day, note=note, created_by=request.user)
+    try:
+        work_day.full_clean()
+    except ValidationError as e:
+        if ExtraWorkday.objects.filter(date=day).exists():
+            messages.error(request, f'{day:%A, %b %d, %Y} is already a work day.')
+        else:
+            messages.error(request, ' '.join(
+                m for msgs in e.message_dict.values() for m in msgs))
+        return redirect('work_days')
+
+    if request.POST.get('confirm') != '1':
+        # Step 1: show what will change, nothing saved yet.
+        return render(request, 'coverage_tracker/work_days.html', _work_days_context(
+            preview_add={'date': day, 'note': note,
+                         'effects': _work_day_add_effects(day)}))
+
+    with transaction.atomic():
+        work_day.save()
+        synced = _resync_time_off_for(day)
+    msg = f'{day:%A, %b %d, %Y} is now a work day.'
+    if synced:
+        msg += (f' {synced} existing time-off request'
+                f'{"s now include" if synced != 1 else " now includes"} that day.')
+    messages.success(request, msg)
+    return redirect('work_days')
+
+
+@admin_required
+def remove_work_day(request, pk):
+    work_day = get_object_or_404(ExtraWorkday, pk=pk)
+    if request.method != 'POST':
+        return redirect('work_days')
+    day = work_day.date
+
+    if request.POST.get('confirm') != '1':
+        assignments = (CoverageAssignment.objects.filter(date=day)
+                       .select_related('covering_physician', 'covered_physician', 'clinic')
+                       .order_by('clinic__name'))
+        return render(request, 'coverage_tracker/work_days.html', _work_days_context(
+            preview_remove={'work_day': work_day,
+                            'effects': _work_day_remove_effects(day),
+                            'assignments': assignments}))
+
+    with transaction.atomic():
+        work_day.delete()
+        synced = _resync_time_off_for(day)
+    kept = CoverageAssignment.objects.filter(date=day).count()
+    msg = f'{day:%A, %b %d, %Y} is no longer a work day.'
+    if synced:
+        msg += (f' That day was taken off {synced} time-off request'
+                f'{"s" if synced != 1 else ""}.')
+    if kept:
+        msg += (f' {kept} coverage assignment{"s" if kept != 1 else ""} on that '
+                f'date {"were" if kept != 1 else "was"} kept (remove on the Clinics '
+                'page if the day was not worked).')
+    messages.success(request, msg)
+    return redirect('work_days')

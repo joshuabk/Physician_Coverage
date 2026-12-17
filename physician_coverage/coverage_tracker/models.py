@@ -33,8 +33,8 @@ def get_holidays(year):
     return sorted(holidays)
 
 
-def get_extra_workdays(year):
-    """Weekend days that should be treated as workdays (schedulable)."""
+def get_auto_extra_workdays(year):
+    """Weekend days that are workdays every year without anyone adding them."""
     extra = set()
     # Sunday before Thanksgiving
     nov_cal = calendar.monthcalendar(year, 11)
@@ -44,6 +44,28 @@ def get_extra_workdays(year):
     sunday_before = thanksgiving - datetime.timedelta(days=4)  # Thu - 4 = Sun
     extra.add(sunday_before)
     return extra
+
+
+def get_manual_extra_workdays(year):
+    """Weekend days an administrator added on the Work Days page."""
+    from django.db.utils import OperationalError, ProgrammingError
+    try:
+        return set(ExtraWorkday.objects.filter(date__year=year)
+                   .values_list('date', flat=True))
+    except (OperationalError, ProgrammingError) as exc:
+        # Only a missing table is tolerated (an older migration's backfill
+        # calls this before the table exists). Any other database error must
+        # surface: silently dropping a work day would drop its time-off days.
+        msg = str(exc).lower()
+        if 'no such table' in msg or 'does not exist' in msg:
+            return set()
+        raise
+
+
+def get_extra_workdays(year):
+    """Weekend days that should be treated as workdays (schedulable):
+    the automatic ones plus the dates added on the Work Days page."""
+    return get_auto_extra_workdays(year) | get_manual_extra_workdays(year)
 
 
 def is_workday(d, holidays=None, extra_workdays=None):
@@ -850,3 +872,40 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return f"{self.user.username} ({self.get_role_display()})"
+
+
+class ExtraWorkday(models.Model):
+    """A Saturday or Sunday an administrator turned into a work day.
+
+    On such a date time off is tracked per day (and charged to balances)
+    and locum coverage can be assigned like on any weekday. The Sunday
+    before Thanksgiving is automatic and never stored here.
+    """
+    date = models.DateField(unique=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['date']
+
+    def clean(self):
+        super().clean()
+        if not self.date:
+            return
+        if self.date.weekday() < 5:
+            raise ValidationError({'date': (
+                f'{self.date:%A, %b %d, %Y} is a weekday, so it is already a '
+                'work day. Pick a Saturday or Sunday.')})
+        if self.date in get_holidays(self.date.year):
+            raise ValidationError({'date': (
+                f'{self.date:%A, %b %d, %Y} is a holiday. Holidays cannot be '
+                'made work days.')})
+        if self.date in get_auto_extra_workdays(self.date.year):
+            raise ValidationError({'date': (
+                f'{self.date:%A, %b %d, %Y} is already a work day '
+                '(the Sunday before Thanksgiving is automatic).')})
+
+    def __str__(self):
+        return f"Extra work day {self.date:%a %b %d, %Y}"

@@ -4,7 +4,7 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from .models import (
     Physician, Clinic, TimeOffRequest, CoverageAssignment,
     PhysicianAvailability, CoverageRequest, UserProfile, OnCallSchedule,
-    ClinicSchedule, DayReassignment, TimeOffDay,
+    ClinicSchedule, DayReassignment, TimeOffDay, ExtraWorkday,
 )
 
 
@@ -135,3 +135,10 @@ class OnCallScheduleAdmin(admin.ModelAdmin):
     search_fields = ['physician__first_name', 'physician__last_name']
     date_hierarchy = 'weekend_start_date'
     ordering = ['-weekend_start_date', 'group']
+
+
+@admin.register(ExtraWorkday)
+class ExtraWorkdayAdmin(admin.ModelAdmin):
+    list_display = ['date', 'note', 'created_by', 'created_at']
+    date_hierarchy = 'date'
+    ordering = ['-date']
