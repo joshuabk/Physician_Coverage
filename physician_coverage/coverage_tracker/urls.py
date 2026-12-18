@@ -39,6 +39,9 @@ urlpatterns = [
     path('work-days/', views.work_days, name='work_days'),
     path('work-days/add/', views.add_work_day, name='add_work_day'),
     path('work-days/<int:pk>/remove/', views.remove_work_day, name='remove_work_day'),
+    # Holidays added by hand (admin only): turn a work day into a holiday
+    path('work-days/holidays/add/', views.add_holiday, name='add_holiday'),
+    path('work-days/holidays/<int:pk>/remove/', views.remove_holiday, name='remove_holiday'),
 
     # Clinics & Coverage
     path('clinics/', views.clinic_list, name='clinic_list'),

@@ -1,13 +1,13 @@
 {% extends "coverage_tracker/base.html" %}
-{% block title %}Work Days — PhysicianCoverage{% endblock %}
+{% block title %}Work Days & Holidays — PhysicianCoverage{% endblock %}
 
 {% block content %}
 <div class="page-header">
   <div>
-    <h1>Extra Work Days</h1>
+    <h1>Work Days &amp; Holidays</h1>
     <p class="text-muted text-sm mt-1">
-      Turn a Saturday or Sunday into a work day, so time off is tracked for that day
-      and locum coverage can be assigned and paid like any weekday.
+      Turn a Saturday or Sunday into a work day (time off and locum pay are tracked for it),
+      or turn a work day into a holiday (nothing is scheduled or charged for it).
     </p>
   </div>
   <a href="/calendar/" class="btn btn-ghost">← Calendar</a>
@@ -125,6 +125,124 @@
   </form>
 </div>
 
+{% elif preview_add_holiday %}
+{# ── Confirm a new holiday ───────────────────────────────────────────── #}
+<div class="card" style="border-color:rgba(155,127,232,0.5); margin-bottom:1.5rem;">
+  <div class="card-title">Confirm new holiday</div>
+  <p style="font-size:15px; font-weight:600; margin-bottom:0.5rem;">
+    {{ preview_add_holiday.date|date:"l, F j, Y" }}{% if preview_add_holiday.name %} — {{ preview_add_holiday.name }}{% endif %}
+  </p>
+  <p class="text-muted text-sm">This date stops being a work day: it is greyed out on the calendar, is not a time-off day, and repeating locum coverage skips it.</p>
+
+  {% if preview_add_holiday.effects %}
+  <p class="text-sm" style="color:var(--amber); margin:0.75rem 0 0.5rem;">
+    This day will be taken off {{ preview_add_holiday.effects|length }} time-off request{{ preview_add_holiday.effects|length|pluralize }}:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Physician</th><th>Request</th><th>Type</th><th>This day is now</th><th>As a holiday</th></tr></thead>
+      <tbody>
+        {% for e in preview_add_holiday.effects %}
+        <tr>
+          <td>{{ e.req.physician }}</td>
+          <td>{{ e.req.start_date|date:"M j" }} – {{ e.req.end_date|date:"M j, Y" }}</td>
+          <td>{{ e.req.get_request_type_display }}</td>
+          <td><span class="badge badge-{{ e.status }}">{{ e.status|capfirst }}</span></td>
+          <td class="text-sm">
+            {% if e.status == 'approved' %}no longer charged to the balance{% else %}day removed{% endif %}{% if e.days_left <= 0 %}
+            <span style="color:var(--red);">· request will have no work days left</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-muted text-sm" style="margin:0.75rem 0;">No time-off requests include this date.</p>
+  {% endif %}
+
+  <form method="post" action="/work-days/holidays/add/" class="mt-2">
+    {% csrf_token %}
+    <input type="hidden" name="date" value="{{ preview_add_holiday.date|date:'Y-m-d' }}">
+    <input type="hidden" name="name" value="{{ preview_add_holiday.name }}">
+    <input type="hidden" name="confirm" value="1">
+
+    {% if preview_add_holiday.assignments %}
+    <p class="text-sm" style="color:var(--amber); margin:0.5rem 0;">
+      {{ preview_add_holiday.assignments|length }} locum coverage assignment{{ preview_add_holiday.assignments|length|pluralize }}
+      {{ preview_add_holiday.assignments|length|pluralize:"is,are" }} scheduled on this date:
+    </p>
+    <ul class="text-sm" style="margin-left:1.25rem; color:var(--text-2);">
+      {% for a in preview_add_holiday.assignments %}
+      <li>
+        {{ a.clinic }} —
+        {% if a.covering_physician %}{{ a.covering_physician }}{% if a.hours %} · {{ a.hours }} h{% endif %}{% else %}no coverage needed{% endif %}
+        {% if a.covered_physician %}(for {{ a.covered_physician }}){% else %}(routine clinic day){% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <label class="text-sm" style="display:flex; gap:8px; align-items:flex-start; margin:0.75rem 0; color:var(--text);">
+      <input type="checkbox" name="remove_coverage" value="1" checked style="margin-top:3px;">
+      <span>Remove {{ preview_add_holiday.assignments|length|pluralize:"this assignment,these assignments" }} (the locum is not working, so no pay is recorded).
+        Untick to keep {{ preview_add_holiday.assignments|length|pluralize:"it,them" }}: kept assignments still count toward locum hours and cost.</span>
+    </label>
+    {% endif %}
+
+    <div class="flex gap-2">
+      <button type="submit" class="btn btn-primary">Yes, make it a holiday</button>
+      <a href="/work-days/" class="btn btn-ghost">Cancel</a>
+    </div>
+  </form>
+</div>
+
+{% elif preview_remove_holiday %}
+{# ── Confirm removing a holiday ──────────────────────────────────────── #}
+<div class="card" style="border-color:rgba(224,84,84,0.4); margin-bottom:1.5rem;">
+  <div class="card-title">Confirm holiday removal</div>
+  <p style="font-size:15px; font-weight:600; margin-bottom:0.5rem;">
+    {{ preview_remove_holiday.holiday.date|date:"l, F j, Y" }} goes back to a normal work day
+  </p>
+
+  {% if preview_remove_holiday.effects %}
+  <p class="text-sm" style="color:var(--amber); margin:0.75rem 0 0.5rem;">
+    {{ preview_remove_holiday.effects|length }} existing time-off request{{ preview_remove_holiday.effects|length|pluralize }}
+    span{{ preview_remove_holiday.effects|length|pluralize:"s," }} this date. Each one gets this day added back:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Physician</th><th>Request</th><th>Type</th><th>This day will be</th></tr></thead>
+      <tbody>
+        {% for e in preview_remove_holiday.effects %}
+        <tr>
+          <td>{{ e.req.physician }}</td>
+          <td>{{ e.req.start_date|date:"M j" }} – {{ e.req.end_date|date:"M j, Y" }}</td>
+          <td>{{ e.req.get_request_type_display }}</td>
+          <td>
+            <span class="badge badge-{{ e.status }}">{{ e.status|capfirst }}</span>
+            {% if e.status == 'approved' %}<span class="text-muted text-sm">counts as a day off (charged to the balance)</span>
+            {% elif e.status == 'pending' %}<span class="text-muted text-sm">waits for approval</span>
+            {% else %}<span class="text-muted text-sm">not charged</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-muted text-sm" style="margin:0.75rem 0;">No existing time-off requests span this date.</p>
+  {% endif %}
+  <p class="text-muted text-sm mt-1">Locum assignments removed when the holiday was created are not brought back; re-assign them if needed.</p>
+
+  <form method="post" action="/work-days/holidays/{{ preview_remove_holiday.holiday.pk }}/remove/" class="mt-2">
+    {% csrf_token %}
+    <input type="hidden" name="confirm" value="1">
+    <div class="flex gap-2">
+      <button type="submit" class="btn btn-danger">Yes, remove this holiday</button>
+      <a href="/work-days/" class="btn btn-ghost">Cancel</a>
+    </div>
+  </form>
+</div>
+
 {% else %}
 {# ── Add form ────────────────────────────────────────────────────────── #}
 <div class="card" style="margin-bottom:1.5rem;">
@@ -143,6 +261,23 @@
   </form>
   <p class="text-muted text-sm mt-1">Nothing is saved until you confirm on the next screen.</p>
 </div>
+
+<div class="card" style="margin-bottom:1.5rem;">
+  <div class="card-title">Add a holiday</div>
+  <form method="post" action="/work-days/holidays/add/" style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+    {% csrf_token %}
+    <div class="form-group" style="margin-bottom:0;">
+      <label for="id_holiday_date">Date (a work day)</label>
+      <input type="date" name="date" id="id_holiday_date" class="form-control" style="width:auto;" required>
+    </div>
+    <div class="form-group" style="margin-bottom:0; flex:1; min-width:220px;">
+      <label for="id_holiday_name">Name (optional)</label>
+      <input type="text" name="name" id="id_holiday_name" class="form-control" maxlength="100" placeholder="e.g. Christmas Eve">
+    </div>
+    <button type="submit" class="btn btn-primary">Review &amp; add</button>
+  </form>
+  <p class="text-muted text-sm mt-1">Nothing is saved until you confirm on the next screen.</p>
+</div>
 {% endif %}
 
 <div class="card" style="margin-bottom:1.5rem;">
@@ -156,7 +291,7 @@
         <tr>
           <td><a href="/clinics/?date={{ w.date|date:'Y-m-d' }}" style="color:var(--text); font-weight:500;">{{ w.date|date:"l, M j, Y" }}</a></td>
           <td class="text-sm">{{ w.note|default:"—" }}</td>
-          <td class="text-muted text-sm">{{ w.created_by.get_full_name|default:w.created_by.username|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
+          <td class="text-muted text-sm">{{ w.added_by|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
           <td style="text-align:right;">
             <form method="post" action="/work-days/{{ w.pk }}/remove/" style="display:inline;">
               {% csrf_token %}
@@ -181,6 +316,68 @@
   {% endif %}
 </div>
 
+<div class="card" style="margin-bottom:1.5rem;">
+  <div class="card-title">Upcoming holidays (next 12 months)</div>
+  {% if holidays_upcoming or holidays_automatic %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>Name</th><th>Added by</th><th></th></tr></thead>
+      <tbody>
+        {% for h in holidays_upcoming %}
+        <tr>
+          <td style="color:var(--text); font-weight:500;">{{ h.date|date:"l, M j, Y" }}</td>
+          <td class="text-sm">{{ h.name|default:"—" }}</td>
+          <td class="text-muted text-sm">{{ h.added_by|default:"—" }} · {{ h.created_at|date:"M j, Y" }}</td>
+          <td style="text-align:right;">
+            <form method="post" action="/work-days/holidays/{{ h.pk }}/remove/" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-danger btn-sm">Remove…</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% for h in holidays_automatic %}
+        <tr>
+          <td style="color:var(--text); font-weight:500;">{{ h.date|date:"l, M j, Y" }}</td>
+          <td class="text-sm">{{ h.name }}</td>
+          <td class="text-muted text-sm">Automatic every year</td>
+          <td></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">No holidays coming up.</div>
+  {% endif %}
+</div>
+
+{% if holidays_past %}
+<div class="card" style="margin-bottom:1.5rem;">
+  <div class="card-title">Past holidays added by hand</div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>Name</th><th>Added by</th><th></th></tr></thead>
+      <tbody>
+        {% for h in holidays_past %}
+        <tr>
+          <td style="color:var(--text); font-weight:500;">{{ h.date|date:"l, M j, Y" }}</td>
+          <td class="text-sm">{{ h.name|default:"—" }}</td>
+          <td class="text-muted text-sm">{{ h.added_by|default:"—" }} · {{ h.created_at|date:"M j, Y" }}</td>
+          <td style="text-align:right;">
+            <form method="post" action="/work-days/holidays/{{ h.pk }}/remove/" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-danger btn-sm">Remove…</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 {% if past %}
 <div class="card">
   <div class="card-title">Past extra work days</div>
@@ -192,7 +389,7 @@
         <tr>
           <td><a href="/clinics/?date={{ w.date|date:'Y-m-d' }}" style="color:var(--text); font-weight:500;">{{ w.date|date:"l, M j, Y" }}</a></td>
           <td class="text-sm">{{ w.note|default:"—" }}</td>
-          <td class="text-muted text-sm">{{ w.created_by.get_full_name|default:w.created_by.username|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
+          <td class="text-muted text-sm">{{ w.added_by|default:"—" }} · {{ w.created_at|date:"M j, Y" }}</td>
           <td style="text-align:right;">
             <form method="post" action="/work-days/{{ w.pk }}/remove/" style="display:inline;">
               {% csrf_token %}

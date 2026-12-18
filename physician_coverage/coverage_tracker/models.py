@@ -8,7 +8,8 @@ import calendar
 from decimal import Decimal
 
 
-def get_holidays(year):
+def get_auto_holidays(year):
+    """Holidays that are built in (the same every year)."""
     holidays = []
     
     # Fixed holidays
@@ -33,6 +34,56 @@ def get_holidays(year):
     return sorted(holidays)
 
 
+def _dates_or_empty_if_no_table(queryset):
+    """Dates from a Work Days page table. Only a missing table is tolerated
+    (an older migration's backfill runs before these tables exist, and the app
+    must still start before `migrate`). Any other database error must surface:
+    silently dropping a date here would add or drop time-off days."""
+    from django.db.utils import OperationalError, ProgrammingError
+    try:
+        return set(queryset.values_list('date', flat=True))
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if 'no such table' in msg or 'does not exist' in msg:
+            return set()
+        raise
+
+
+def get_manual_holidays(year):
+    """Work days an administrator turned into holidays on the Work Days page."""
+    return _dates_or_empty_if_no_table(ExtraHoliday.objects.filter(date__year=year))
+
+
+def get_holidays(year):
+    """Every holiday of the year: the built-in ones plus the dates added on
+    the Work Days page (e.g. Christmas Eve). Sorted list of dates."""
+    return sorted(set(get_auto_holidays(year)) | get_manual_holidays(year))
+
+
+def get_holiday_names(year):
+    """{date: name} for every holiday of the year (for display)."""
+    auto = get_auto_holidays(year)
+    names = {}
+    for d in auto:
+        if (d.month, d.day) == (1, 1):
+            names[d] = "New Year's Day"
+        elif (d.month, d.day) == (7, 4):
+            names[d] = 'Independence Day'
+        elif (d.month, d.day) == (12, 25):
+            names[d] = 'Christmas Day'
+        elif d.month == 5:
+            names[d] = 'Memorial Day'
+        elif d.month == 9:
+            names[d] = 'Labor Day'
+        elif d.month == 11:
+            names[d] = 'Thanksgiving'
+    manual = get_manual_holidays(year)   # empty when the table is not there yet
+    if manual:
+        for h in ExtraHoliday.objects.filter(date__in=manual):
+            names[h.date] = h.name or 'Holiday'
+    return names
+
+
 def get_auto_extra_workdays(year):
     """Weekend days that are workdays every year without anyone adding them."""
     extra = set()
@@ -48,18 +99,7 @@ def get_auto_extra_workdays(year):
 
 def get_manual_extra_workdays(year):
     """Weekend days an administrator added on the Work Days page."""
-    from django.db.utils import OperationalError, ProgrammingError
-    try:
-        return set(ExtraWorkday.objects.filter(date__year=year)
-                   .values_list('date', flat=True))
-    except (OperationalError, ProgrammingError) as exc:
-        # Only a missing table is tolerated (an older migration's backfill
-        # calls this before the table exists). Any other database error must
-        # surface: silently dropping a work day would drop its time-off days.
-        msg = str(exc).lower()
-        if 'no such table' in msg or 'does not exist' in msg:
-            return set()
-        raise
+    return _dates_or_empty_if_no_table(ExtraWorkday.objects.filter(date__year=year))
 
 
 def get_extra_workdays(year):
@@ -907,5 +947,54 @@ class ExtraWorkday(models.Model):
                 f'{self.date:%A, %b %d, %Y} is already a work day '
                 '(the Sunday before Thanksgiving is automatic).')})
 
+    @property
+    def added_by(self):
+        """Display name of who added it ('' if unknown, e.g. added in Django
+        admin or the user was deleted)."""
+        u = self.created_by
+        return (u.get_full_name() or u.username) if u else ''
+
     def __str__(self):
         return f"Extra work day {self.date:%a %b %d, %Y}"
+
+
+class ExtraHoliday(models.Model):
+    """A work day an administrator turned into a holiday (e.g. Christmas Eve).
+
+    On such a date nothing is schedulable: it is not a time-off day (so it is
+    not charged to balances), the calendar greys it out and repeating locum
+    coverage skips it — exactly like the built-in holidays.
+    """
+    date = models.DateField(unique=True)
+    name = models.CharField(max_length=100, blank=True)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['date']
+
+    def clean(self):
+        super().clean()
+        if not self.date:
+            return
+        d = self.date
+        if d in get_auto_holidays(d.year):
+            raise ValidationError({'date': f'{d:%A, %b %d, %Y} is already a holiday.'})
+        if ExtraWorkday.objects.filter(date=d).exists():
+            raise ValidationError({'date': (
+                f'{d:%A, %b %d, %Y} is an extra work day that was added by hand. '
+                'Remove it from the extra work days list instead.')})
+        if d.weekday() >= 5 and d not in get_auto_extra_workdays(d.year):
+            raise ValidationError({'date': (
+                f'{d:%A, %b %d, %Y} is a weekend day, so it is already a day off.')})
+
+    @property
+    def added_by(self):
+        """Display name of who added it ('' if unknown, e.g. added in Django
+        admin or the user was deleted)."""
+        u = self.created_by
+        return (u.get_full_name() or u.username) if u else ''
+
+    def __str__(self):
+        return f"Holiday {self.date:%a %b %d, %Y}" + (f" ({self.name})" if self.name else '')

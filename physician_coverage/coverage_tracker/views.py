@@ -34,8 +34,9 @@ from django.core.exceptions import ValidationError
 from .models import (
     Physician, Clinic, TimeOffRequest, CoverageAssignment, PhysicianAvailability,
     CoverageRequest, UserProfile, OnCallSchedule, ClinicSchedule, DayReassignment,
-    TimeOffDay, ExtraWorkday,
-    get_holidays, get_extra_workdays, get_auto_extra_workdays, is_workday, current_fiscal_year, fiscal_year_range, fiscal_year_range,
+    TimeOffDay, ExtraWorkday, ExtraHoliday,
+    get_holidays, get_auto_holidays, get_holiday_names,
+    get_extra_workdays, get_auto_extra_workdays, is_workday, current_fiscal_year, fiscal_year_range, fiscal_year_range,
     current_locum_fiscal_year, locum_fiscal_year_range,
 )
 
@@ -1767,10 +1768,11 @@ def calendar_view(request):
             sel_covering.setdefault(ca.date, []).append(ca)
     sel_days_working = sel_days_off = 0
 
-    holidays, extra = set(), set()
+    holidays, extra, holiday_names = set(), set(), {}
     for y in {span_start.year, span_end.year}:
-        holidays |= set(get_holidays(y))
+        holiday_names.update(get_holiday_names(y))
         extra |= get_extra_workdays(y)
+    holidays = set(holiday_names)
 
     # ── Per-day staffing (same layering as the clinics page) ──────────────
     def staffing_for(day):
@@ -1809,6 +1811,7 @@ def calendar_view(request):
                 'date': day,
                 'in_month': day.month == month,
                 'is_workday': workday,
+                'holiday': holiday_names.get(day),
                 'is_today': day == today,
                 'clinics': [],
                 'off': [],
@@ -3405,11 +3408,23 @@ def _work_days_context(**extra):
     automatic = sorted(
         d for y in (today.year, today.year + 1)
         for d in get_auto_extra_workdays(y) if d >= today)
+    manual_h = list(ExtraHoliday.objects.select_related('created_by'))
+    auto_names = {}
+    for y in (today.year, today.year + 1):
+        names = get_holiday_names(y)
+        auto_names.update({d: names[d] for d in get_auto_holidays(y)})
+    horizon = today + timedelta(days=366)
     ctx = {
         'upcoming': [w for w in manual if w.date >= today],
         'past': sorted((w for w in manual if w.date < today),
                        key=lambda w: w.date, reverse=True),
         'automatic': automatic,
+        'holidays_upcoming': [h for h in manual_h if h.date >= today],
+        'holidays_past': sorted((h for h in manual_h if h.date < today),
+                                key=lambda h: h.date, reverse=True),
+        'holidays_automatic': [
+            {'date': d, 'name': n} for d, n in sorted(auto_names.items())
+            if today <= d <= horizon],
         'today': today,
     }
     ctx.update(extra)
@@ -3488,5 +3503,92 @@ def remove_work_day(request, pk):
         msg += (f' {kept} coverage assignment{"s" if kept != 1 else ""} on that '
                 f'date {"were" if kept != 1 else "was"} kept (remove on the Clinics '
                 'page if the day was not worked).')
+    messages.success(request, msg)
+    return redirect('work_days')
+
+
+# ─── Holidays added by hand (Admin only) ───────────────────────────────
+# Turn a work day into a holiday (rare: e.g. Christmas Eve). The date then
+# behaves like a built-in holiday: not a time-off day (not charged), greyed
+# out on the calendar, skipped by repeating locum coverage. See
+# models.ExtraHoliday. Lives on the same Work Days page.
+
+def _coverage_on(day):
+    return (CoverageAssignment.objects.filter(date=day)
+            .select_related('covering_physician', 'covered_physician', 'clinic')
+            .order_by('clinic__name'))
+
+
+@admin_required
+def add_holiday(request):
+    if request.method != 'POST':
+        return redirect('work_days')
+
+    day = _parse_iso_date(request.POST.get('date'))
+    name = (request.POST.get('name') or '').strip()[:100]
+    if day is None:
+        messages.error(request, 'Pick a date.')
+        return redirect('work_days')
+
+    holiday = ExtraHoliday(date=day, name=name, created_by=request.user)
+    try:
+        holiday.full_clean()
+    except ValidationError as e:
+        if ExtraHoliday.objects.filter(date=day).exists():
+            messages.error(request, f'{day:%A, %b %d, %Y} is already a holiday.')
+        else:
+            messages.error(request, ' '.join(
+                m for msgs in e.message_dict.values() for m in msgs))
+        return redirect('work_days')
+
+    if request.POST.get('confirm') != '1':
+        # Step 1: show what will change, nothing saved yet.
+        return render(request, 'coverage_tracker/work_days.html', _work_days_context(
+            preview_add_holiday={'date': day, 'name': name,
+                                 'effects': _work_day_remove_effects(day),
+                                 'assignments': _coverage_on(day)}))
+
+    remove_coverage = request.POST.get('remove_coverage') == '1'
+    with transaction.atomic():
+        holiday.save()
+        synced = _resync_time_off_for(day)
+        removed = 0
+        if remove_coverage:
+            removed = CoverageAssignment.objects.filter(date=day).count()
+            CoverageAssignment.objects.filter(date=day).delete()
+    kept = CoverageAssignment.objects.filter(date=day).count()
+    msg = f'{day:%A, %b %d, %Y} is now a holiday.'
+    if synced:
+        msg += (f' That day was taken off {synced} time-off request'
+                f'{"s" if synced != 1 else ""} (no longer charged).')
+    if removed:
+        msg += f' {removed} coverage assignment{"s" if removed != 1 else ""} removed.'
+    if kept:
+        msg += (f' {kept} coverage assignment{"s" if kept != 1 else ""} on that date '
+                f'{"were" if kept != 1 else "was"} kept and still '
+                f'count{"" if kept != 1 else "s"} toward locum pay.')
+    messages.success(request, msg)
+    return redirect('work_days')
+
+
+@admin_required
+def remove_holiday(request, pk):
+    holiday = get_object_or_404(ExtraHoliday, pk=pk)
+    if request.method != 'POST':
+        return redirect('work_days')
+    day = holiday.date
+
+    if request.POST.get('confirm') != '1':
+        return render(request, 'coverage_tracker/work_days.html', _work_days_context(
+            preview_remove_holiday={'holiday': holiday,
+                                    'effects': _work_day_add_effects(day)}))
+
+    with transaction.atomic():
+        holiday.delete()
+        synced = _resync_time_off_for(day)
+    msg = f'{day:%A, %b %d, %Y} is a normal work day again.'
+    if synced:
+        msg += (f' {synced} existing time-off request'
+                f'{"s now include" if synced != 1 else " now includes"} that day.')
     messages.success(request, msg)
     return redirect('work_days')
